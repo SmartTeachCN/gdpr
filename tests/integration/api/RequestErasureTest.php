@@ -15,6 +15,7 @@ use Flarum\Gdpr\Models\ErasureRequest;
 use Flarum\Http\AccessToken;
 use Flarum\Http\RememberAccessToken;
 use Flarum\Http\SessionAccessToken;
+use Flarum\Locale\LocaleManager;
 use Flarum\Notification\Notification;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use Flarum\Testing\integration\TestCase;
@@ -24,6 +25,8 @@ use Flarum\User\Guest;
 use Flarum\User\RegistrationToken;
 use Flarum\User\User;
 use Illuminate\Mail\Events\MessageSending;
+use InvalidArgumentException;
+use Monolog\Handler\TestHandler;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -135,7 +138,7 @@ class RequestErasureTest extends TestCase
         return $erasure;
     }
 
-    private function submitExpectingRejection(ServerRequestInterface $submission): void
+    private function submitExpectingRejection(ServerRequestInterface $submission): array
     {
         $requests = ErasureRequest::query()->where('user_id', 2);
         $before = $requests->first()?->getAttributes();
@@ -147,6 +150,38 @@ class RequestErasureTest extends TestCase
         $this->assertNotEmpty($error['detail']);
         $this->assertSame($before, $requests->first()?->getAttributes());
         $this->assertNotNull(AccessToken::findValid($submission->getAttribute('tests_token')));
+
+        return $error;
+    }
+
+    private function assertSmsFailure(string $reason, ?string $providerCode = null, string $locale = 'en'): void
+    {
+        $container = $this->app()->getContainer();
+        $locales = $container->make(LocaleManager::class);
+        $locales->addTranslations($locale, __DIR__.'/../../../resources/locale/'.$locale.'.yml');
+        $locales->setLocale($locale);
+        $handler = new TestHandler();
+        $container->make('log')->pushHandler($handler);
+
+        $error = $this->submitExpectingRejection($this->submission('private erasure reason'));
+        $this->assertSame('/data/attributes/sms', $error['source']['pointer']);
+        $this->assertSame(1, preg_match('/SMS-[a-f0-9]{16}/', $error['detail'], $matches));
+        $warnings = array_values(array_filter($handler->getRecords(), static fn ($record) => $record['message'] === 'gdpr.erasure.sms_failed'));
+        $this->assertCount(1, $warnings);
+        $context = $warnings[0]['context'];
+        $this->assertSame($matches[0], $context['reference']);
+        $this->assertSame($reason, $context['reason']);
+        $this->assertSame($providerCode, $context['provider_code'] ?? null);
+        $this->assertStringNotContainsString('isv.', $error['detail']);
+        $diagnostics = json_encode([$error, $context], JSON_THROW_ON_ERROR);
+        foreach ([self::PHONE, self::TEMPLATE, 'private erasure reason', 'private-sdk-message', 'too-obscure'] as $private) {
+            $this->assertStringNotContainsString($private, $diagnostics);
+        }
+        if ($reason === 'acceptance_unknown') {
+            $this->assertStringContainsString('Do not resubmit', $error['detail']);
+        } elseif ($reason === 'provider_rejected') {
+            $this->assertStringContainsString($locale === 'zh-Hans' ? '短信服务商拒绝' : 'provider rejected', $error['detail']);
+        }
     }
 
     private function assertPasswordRequired(int $userId, bool $required): void
@@ -234,9 +269,13 @@ class RequestErasureTest extends TestCase
     public static function smsFailures(): array
     {
         return [
-            'provider rejected' => [false],
-            'acceptance unknown' => [true],
-            'missing credentials' => [null],
+            'provider rejected' => ['provider_rejected', 'isv.BUSINESS_LIMIT_CONTROL', 'isv.BUSINESS_LIMIT_CONTROL', 'zh-Hans'],
+            'rejection without code' => ['provider_rejected'],
+            'unsafe provider text' => ['provider_rejected', "isv.ERROR\\nprivate-sdk-message"],
+            'phone in provider code' => ['provider_rejected', 'isv.'.str_repeat('1', 11)],
+            'acceptance unknown' => ['acceptance_unknown'],
+            'missing credentials' => ['configuration'],
+            'invalid signature or input' => ['invalid_argument'],
         ];
     }
 
@@ -244,15 +283,23 @@ class RequestErasureTest extends TestCase
      * @test
      * @dataProvider smsFailures
      */
-    public function sms_failure_does_not_start_cooling_off_or_revoke_sessions(?bool $unknown)
-    {
-        $error = $unknown === null ? new ConfigurationException() : new SendFailedException($unknown);
+    public function sms_failure_does_not_start_cooling_off_or_revoke_sessions(
+        string $reason,
+        ?string $code = null,
+        ?string $expectedCode = null,
+        string $locale = 'en'
+    ) {
+        $error = match ($reason) {
+            'configuration' => new ConfigurationException('private-sdk-message'),
+            'invalid_argument' => new InvalidArgumentException('private-sdk-message'),
+            default => new SendFailedException($reason === 'acceptance_unknown', $code),
+        };
         $this->bindPhone();
         $this->sender()->expects($this->once())->method('send')->willThrowException($error);
         $session = SessionAccessToken::generate(2);
         $remember = RememberAccessToken::generate(2);
 
-        $this->submitExpectingRejection($this->submission());
+        $this->assertSmsFailure($reason, $expectedCode, $locale);
         $this->assertNotNull(AccessToken::findValid($session->token));
         $this->assertNotNull(AccessToken::findValid($remember->token));
     }
@@ -278,7 +325,7 @@ class RequestErasureTest extends TestCase
         $this->setting('flarum-gdpr.erasure-sms-template', '');
         $this->bindPhone();
         $this->sender()->expects($this->never())->method('send');
-        $this->submitExpectingRejection($this->submission());
+        $this->assertSmsFailure('template_missing');
     }
 
     /** @test */
@@ -286,7 +333,7 @@ class RequestErasureTest extends TestCase
     {
         $this->bindPhone();
         $this->assertFalse($this->app()->getContainer()->bound(SmsSenderInterface::class));
-        $this->submitExpectingRejection($this->submission());
+        $this->assertSmsFailure('sender_missing');
     }
 
     /** @test */

@@ -18,6 +18,17 @@ Before accepting requests:
 3. Back up the database and assets. Pause old scheduler and queue workers; inspect outstanding erasure jobs before upgrading. Run `php flarum migrate` and `php flarum cache:clear`, then restart workers on the new code. Do not run old workers against the new state.
 4. Run `php flarum schedule:run` **every minute** from the forum root under the forum account, e.g. `* * * * * cd /path/to/forum && php flarum schedule:run`. Check `php flarum schedule:list`. `php flarum gdpr:process-erase-requests` also executes due erasures immediately; it is not a dry run. Keep web and CLI clocks synchronized (UTC), use transactional InnoDB tables and shared session/cache storage on multi-node sites.
 
+### Troubleshooting SMS failures
+
+For an HTTP 422 error at `/data/attributes/sms`, search the forum's `storage/logs/flarum-*.log` (or your configured log sink) for the `SMS-…` reference shown to the user. The `gdpr.erasure.sms_failed` warning includes a `reason`:
+
+- `sender_missing` / `template_missing`: check that the SMS extension is enabled and the GDPR notification template is configured.
+- `configuration` / `invalid_argument`: check the SMS credentials, signature and input format. The request may not have reached Aliyun.
+- `provider_rejected`: check `provider_code` against the Aliyun SMS error codes.
+- `acceptance_unknown`: check the provider's send records before retrying. A notification may already have been accepted.
+
+The reference is generated locally, not an Aliyun RequestId. `provider_code` is recorded only when the sender supplies a safe code. Raw exceptions, phone numbers, message content and credentials are not part of this event. These failures leave the cooling period and sessions unchanged.
+
 ### Casdoor phone lookup
 
 Add this entry to the forum's server-only `config.php` return array. Supply the four environment variables to the PHP worker from your secret manager. Never add them to the GDPR admin settings or frontend. Use an HTTPS service base URL without `/api`, credentials, query or fragment. The organization is the Casdoor **owner**, not its display name.
