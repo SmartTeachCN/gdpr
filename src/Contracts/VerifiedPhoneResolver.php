@@ -4,13 +4,13 @@ namespace Flarum\Gdpr\Contracts;
 
 use Flarum\User\User;
 
-/** A server-side identity lookup, independent of SMS delivery. */
+/** Account closure notification only. Never use the result as proof of identity or phone ownership. */
 interface VerifiedPhoneResolver
 {
     /**
-     * Return the verified number, or null if the identity has no phone.
+     * Return the recipient allowed by the site's notification policy, or null if no phone is bound.
      *
-     * @throws \Flarum\Foundation\ValidationException If the identity or phone cannot be verified.
+     * @throws \Flarum\Foundation\ValidationException If the identity or number fails the policy.
      */
     public function forUser(User $user): ?string;
 }

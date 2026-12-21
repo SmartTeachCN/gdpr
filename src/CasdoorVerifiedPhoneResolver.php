@@ -39,7 +39,10 @@ final class CasdoorVerifiedPhoneResolver implements VerifiedPhoneResolver
         if ($phone === null || (is_string($phone) && trim($phone) === '')) {
             return null;
         }
-        if (($profile['phoneVerified'] ?? null) !== true) {
+        // Legacy Casdoor omits the field entirely. A present value must still be boolean true.
+        $legacyRecipient = !array_key_exists('phoneVerified', $profile)
+            && $this->config['gdpr_casdoor.allow_legacy_erasure_phone'] === true;
+        if (!$legacyRecipient && ($profile['phoneVerified'] ?? null) !== true) {
             throw $this->error('phone_unverified');
         }
         if (!is_string($phone) || !in_array($profile['countryCode'] ?? null, ['CN', '86', '+86'], true)) {

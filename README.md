@@ -28,14 +28,19 @@ Add this entry to the forum's server-only `config.php` return array. Supply the 
     'organization' => getenv('CASDOOR_ORGANIZATION'),
     'client_id' => getenv('CASDOOR_CLIENT_ID'),
     'client_secret' => getenv('CASDOOR_CLIENT_SECRET'),
+    'allow_legacy_erasure_phone' => false,
 ],
 ```
 
 The application needs permission to read the intended organization's users and their unmasked phone fields. The resolver makes one Basic-authenticated `GET /api/get-user?owner=…&userId=…` without following redirects. It does not write to Casdoor, store the number in Flarum, or return the profile to the browser. There is no database migration for this integration.
 
-**Deployment checks:** verify the deployed image tag/digest and a redacted response from an authorized test environment. The reference is [Casdoor v4.38.0 `/api/user`](https://github.com/casdoor/casdoor/blob/v4.38.0/controllers/account.go#L978-L1002), which returns `User.Id` in `id` for [FoF Passport 1.1.1](https://github.com/FriendsOfFlarum/passport/blob/1.1.1/src/ResourceOwner.php). Verify `fof-passport.app_user_url` and any custom resource-owner field mapping: `/api/userinfo` uses `sub` instead. Only one `passport` binding is accepted; `login_providers.identifier` must be the exact Casdoor user ID, not `owner/name`, a username, or the Flarum ID. Resolve multiple bindings manually.
+**Deployment checks:** verify the deployed image tag/digest and a redacted response from an authorized test environment. [Casdoor v1.833.0 `/api/user`](https://github.com/casdoor/casdoor/blob/v1.833.0/controllers/account.go#L516-L533) returns `User.Id` in `id` for [FoF Passport 1.1.1](https://github.com/FriendsOfFlarum/passport/blob/1.1.1/src/ResourceOwner.php). Verify `fof-passport.app_user_url` and any custom resource-owner field mapping: `/api/userinfo` uses `sub` instead. Only one `passport` binding is accepted; `login_providers.identifier` must be the exact Casdoor user ID, not `owner/name`, a username, or the Flarum ID. Resolve multiple bindings manually.
 
-[GetUser](https://github.com/casdoor/casdoor/blob/v4.38.0/controllers/user.go#L169-L277) must return HTTP 200, `status: "ok"` and `data.id` / `data.owner` matching the request. Require a string `phone`, mainland `countryCode` (`CN`, `86` or `+86`) and a [boolean `phoneVerified` set to true](https://github.com/casdoor/casdoor/blob/v4.38.0/controllers/verification.go#L707-L729). A legacy number, login success or verified email is not proof of phone verification. Missing, unverified, masked or invalid numbers and lookup errors stop submission before SMS or logout. Do not enable this flow on deployments that omit the verification flag.
+[GetUser](https://github.com/casdoor/casdoor/blob/v1.833.0/controllers/user.go#L145-L241) must return HTTP 200, `status: "ok"` and `data.id` / `data.owner` matching the request. A valid string `phone` and mainland `countryCode` (`CN`, `86` or `+86`) are required in both modes. Masked or invalid numbers and lookup errors stop submission before SMS or logout.
+
+**Strict by default.** Only JSON `phoneVerified: true` is accepted. On a legacy deployment that enforces SMS verification, explicitly set `gdpr_casdoor.allow_legacy_erasure_phone` to PHP boolean `true` in the server configuration above. This permits an **absent** `phoneVerified` field only for sending the account closure notification. A present `false`, `null`, number or string still fails. Omit the option or set it to `false` to restore strict mode. No password, OAuth or login checks change.
+
+[Casdoor v1.833.0](https://github.com/casdoor/casdoor/blob/v1.833.0/object/user.go#L66-L72) does not store this flag. Its [signup path](https://github.com/casdoor/casdoor/blob/v1.833.0/controllers/account.go#L155-L169) checks a supplied number when Phone is visible and verification is enabled; [self-service binding and changes](https://github.com/casdoor/casdoor/blob/v1.833.0/controllers/verification.go#L366-L453) check a code sent to the destination. Review administrator edits, imports and upstream identity-provider numbers separately. The exception is not proof that any particular number was verified. Disable it when the provider starts reporting verification status.
 
 ### Use
 

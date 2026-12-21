@@ -77,7 +77,10 @@ class CasdoorVerifiedPhoneTest extends TestCase
 
         return $this->request('POST', '/api/user-erasure-requests', [
             'authenticatedAs' => 2,
-            'json' => ['data' => ['attributes' => ['phone' => 'ignore', 'userId' => 'another-user', 'owner' => 'ignore']]],
+            'json' => ['data' => ['attributes' => [
+                'phone' => 'ignore', 'phoneVerified' => true, 'userId' => 'another-user', 'owner' => 'ignore',
+                'allow_legacy_erasure_phone' => true,
+            ]]],
         ]);
     }
 
@@ -121,6 +124,63 @@ class CasdoorVerifiedPhoneTest extends TestCase
             $this->assertPrivate(serialize($this->database()->table($table)->get()->all()));
         }
         $this->assertPrivate((string) $this->send($this->request('GET', '/api', ['authenticatedAs' => 1]))->getBody());
+    }
+
+    public function test_legacy_opt_in_accepts_an_omitted_flag_for_notification_only(): void
+    {
+        $this->config('gdpr_casdoor.allow_legacy_erasure_phone', true);
+        $request = $this->prepareSubmission(send: true);
+        $profile = $this->profile();
+        unset($profile['phoneVerified']);
+        $this->http->append(new Response(200, [], json_encode(['status' => 'ok', 'data' => $profile])));
+
+        $response = $this->send($request);
+        $this->assertSame(201, $response->getStatusCode());
+        $this->assertPrivate((string) $response->getBody());
+        $this->assertSame('cooling_off', ErasureRequest::query()->where('user_id', 2)->firstOrFail()->status);
+        $this->assertNull(AccessToken::findValid($request->getAttribute('tests_token')));
+    }
+
+    public static function legacyRejections(): array
+    {
+        return [
+            'disabled' => [false, [], 'phone_unverified'],
+            'string is not opt-in' => ['true', [], 'phone_unverified'],
+            'numeric is not opt-in' => [1, [], 'phone_unverified'],
+            'explicit false' => [true, ['phoneVerified' => false], 'phone_unverified'],
+            'explicit null' => [true, ['phoneVerified' => null], 'phone_unverified'],
+            'string flag' => [true, ['phoneVerified' => 'true'], 'phone_unverified'],
+            'numeric flag' => [true, ['phoneVerified' => 1], 'phone_unverified'],
+            'wrong ID' => [true, ['id' => 'different'], 'phone_unavailable'],
+            'wrong organization' => [true, ['owner' => 'different'], 'phone_unavailable'],
+            'missing phone' => [true, ['phone' => ''], 'phone_missing'],
+            'masked phone' => [true, ['phone' => '138****0000'], 'phone_invalid'],
+            'wrong region' => [true, ['countryCode' => 'US'], 'phone_invalid'],
+        ];
+    }
+
+    /** @dataProvider legacyRejections */
+    public function test_legacy_policy_fails_closed($option, array $changes, string $reason): void
+    {
+        $this->config('gdpr_casdoor.allow_legacy_erasure_phone', $option);
+        $request = $this->prepareSubmission();
+        $profile = $this->profile();
+        unset($profile['phoneVerified']);
+        $this->http->append(new Response(200, [], json_encode(['status' => 'ok', 'data' => $changes + $profile])));
+        $this->assertRejected($request, $reason);
+    }
+
+    public function test_legacy_mode_cannot_replace_authentication(): void
+    {
+        $this->config('gdpr_casdoor.allow_legacy_erasure_phone', true);
+        $request = $this->prepareSubmission([]);
+        $this->database()->table('login_providers')->where('user_id', 2)->delete();
+
+        $response = $this->send($request);
+        $this->assertSame(422, $response->getStatusCode());
+        $this->assertSame('/data/attributes/password', json_decode((string) $response->getBody(), true)['errors'][0]['source']['pointer']);
+        $this->assertNull($this->http->getLastRequest());
+        $this->assertFalse(ErasureRequest::query()->exists());
     }
 
     public static function invalidProfiles(): array
