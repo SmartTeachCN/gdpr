@@ -9,12 +9,19 @@
 
 namespace Flarum\Gdpr\Providers;
 
+use Flarum\Forum\Auth\ResponseFactory;
 use Flarum\Foundation\AbstractServiceProvider;
+use Flarum\Gdpr\Http\OAuthRememberer;
+use Flarum\Http\Rememberer;
 
 class GdprProvider extends AbstractServiceProvider
 {
     public function register()
     {
+        $this->container->when(ResponseFactory::class)
+            ->needs(Rememberer::class)
+            ->give(OAuthRememberer::class);
+
         /**
          * By default, we now deny any action on an anonymized user, ie `$actor->can('someAction', $user)` will return `deny`.
          *

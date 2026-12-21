@@ -7,19 +7,16 @@ import type User from 'flarum/common/models/User';
 export default class RequestErasureModal extends Modal {
     reason: Stream<string>;
     password: Stream<string>;
+    private passwordRequired;
     user: User | null;
     oninit(vnode: Mithril.Vnode): void;
     className(): string;
     title(): import("@askvortsov/rich-icu-message-formatter").NestedStringArray;
     content(): JSX.Element;
     fields(): ItemList<Mithril.Children>;
-    oncancel(e: Event): void;
+    oncancel(): void;
     data(): {
         reason: any;
-        status: string;
-        relationships: {
-            user: User | null;
-        };
     };
     onsubmit(e: Event): void;
 }

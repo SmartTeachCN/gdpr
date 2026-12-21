@@ -94,9 +94,16 @@
         "test:setup": "Sets up a database for use with integration tests. Execute this only once.",
         "analyse:phpstan": "Run static analysis"
     },
+    "suggest": {
+        "smartteachcn/aliyun-sms": "Required and enabled for self-service account erasure notifications."
+    },
+    "repositories": [
+        { "type": "vcs", "url": "https://github.com/SmartTeachCN/aliyun-sms" }
+    ],
     "require-dev": {
         "flarum/testing": "^1.0.0",
         "flarum/nicknames": "^1.8",
-        "flarum/phpstan": "*"
+        "flarum/phpstan": "*",
+        "smartteachcn/aliyun-sms": "@dev"
     }
 }

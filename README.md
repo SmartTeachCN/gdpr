@@ -4,16 +4,19 @@ This extension allows users increasing control over their data.
 
 ### Requirements
 
-- `flarum/core` - `v1.8.6` or higher
-- `PHP` - `8.0` or higher
+- `flarum/core` `^1.8.6`. This fork still uses 1.x API controllers, serializers and JavaScript. Do not install it on 2.x without porting those layers.
+- PHP 8.1+ for the SMS integration. Use the reviewed fork, not the upstream package of the same name.
 
 ### Installation or update
 
-Install manually with composer:
+Configure Composer repositories for this fork and the private `smartteachcn/aliyun-sms` package in the **forum root**. Pin reviewed revisions. Composer does not inherit repositories from extensions. Install both packages, enable `smartteachcn-aliyun-sms` and configure its credentials and default signature there. Do not put credentials in GDPR.
 
-```sh
-composer require flarum/gdpr:"*"
-```
+Before accepting requests:
+
+1. Bind `Flarum\Gdpr\Contracts\VerifiedPhoneResolver` in the site's service provider. `forUser(User $user): ?string` must return only the user's current verified mainland China mobile or `null`. Core's `login_providers` maps `(provider, identifier)` to a user, not a telephone number. Passport IDs, email, request parameters and SMS verification challenges are **not** phone bindings. Neither Core nor the SMS package supplies this adapter. If another table stores personal data, register its GDPR cleanup too.
+2. Enable anonymization. In the GDPR settings enter the approved **notification** template ID (`flarum-gdpr.erasure-sms-template`); use a static template with no variables describing the seven-day deadline and login cancellation. Missing binding, missing configuration or a send error returns HTTP 422 without starting a timer. Acceptance means the provider accepted the send, not guaranteed delivery. Never automatically retry an unknown SMS outcome.
+3. Back up the database and assets. Pause old scheduler and queue workers; inspect outstanding erasure jobs before upgrading. Run `php flarum migrate` and `php flarum cache:clear`, then restart workers on the new code. Do not run old workers against the new state.
+4. Run `php flarum schedule:run` **every minute** from the forum root under the forum account, e.g. `* * * * * cd /path/to/forum && php flarum schedule:run`. Check `php flarum schedule:list`. `php flarum gdpr:process-erase-requests` also executes due erasures immediately; it is not a dry run. Keep web and CLI clocks synchronized (UTC), use transactional InnoDB tables and shared session/cache storage on multi-node sites.
 
 ### Use
 
@@ -21,17 +24,15 @@ All forum users now have a `Personal Data` section within their account settings
 
 ![image](https://github.com/flarum/gdpr/assets/16573496/4e469956-709f-4ba3-a5fe-d3fcb0401b73)
 
-From here, users may self-service export their data from the forum, or start an erasure request. Erasure requests are queued up for admins/moderators to process. Any unprocessed requests that are still pending after 30 days will be processed automatically using the configured default method (Deletion or Anonymization).
+Users can export their data or request account erasure. Native users confirm their password. As in the existing fork, an authenticated account linked to a login provider does not have to supply a local password: Core also stores a random password hash for passwordless registrations and does not distinguish it from a chosen one.
 
-#### Erasure confirmation security
+After SMS acceptance, existing access tokens are revoked. No email link or SMS code is required. Signing in via the forum login form or a Core OAuth `ResponseFactory` callback (including FoF Passport 1.1.1) **before** 168 hours cancels the request and shows a notice. Restored sessions, API calls and token activity do not. Custom SSO paths that bypass Core's factory need separate integration.
 
-When a user clicks the email link to confirm their erasure request:
+At 168 hours the next scheduler run anonymizes the account using registered GDPR data types, even if the default for manual deletions is hard deletion. Posts remain under an anonymous identity; this does not redact personal details typed into post bodies. Processing is synchronous, not queued. Monitor command failures and logs: failed database changes roll back and retry on the next run. Filesystem changes and external listeners cannot be rolled back; custom processors must be idempotent. A failed completion email is logged without repeating erasure.
 
-- The one-time **verification token is invalidated** (set to `null`) so the same link cannot be re-used or re-confirm a request that has already been processed.
-- The **IP address** of the confirming client is stored in `confirmation_ip` on the erasure record, providing an audit trail for the confirmation event.
-- If the request has already been processed (status `processed` or `manual`), re-visiting the confirmation link returns a 422 error instead of silently resetting the request status.
+#### Upgrading existing requests
 
-The stored IP address is automatically purged after **90 days** by the `gdpr:clear-confirmation-ips` scheduled command (runs daily), limiting the period for which this data is retained in line with data-minimisation principles.
+`2026_12_21_000000_retire_email_confirmation` is a data migration only. It invalidates old verification links and cancels outstanding `awaiting_user_confirmation` rows; users must apply again. Already confirmed requests stay available for manual review only. Only new `cooling_off` rows use `created_at` as the SMS acceptance time. Processed/manual/cancelled records are not rescheduled. Rolling back cancels pending cooling periods and cannot restore retired links. Older code can again auto-process old confirmed rows after 30 days: review them before restarting any older scheduler. The daily `gdpr:clear-confirmation-ips` task still clears historical confirmation IPs after 90 days.
 
 #### Specifying which queue to use
 If your forum runs multiple queues, ie `low` and `high`, you may specify which queue jobs for this extension are run on in your skeleton's `extend.php` file:

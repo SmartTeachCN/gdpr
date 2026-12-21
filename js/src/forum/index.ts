@@ -3,7 +3,6 @@ import ErasureRequestsListState from './states/ErasureRequestsListState';
 import ExportAvailableNotification from './components/ExportAvailableNotification';
 import extendUserSettingsPage from './extenders/extendUserSettingsPage';
 import extendHeaderSecondary from './extenders/extendHeaderSecondary';
-import extendPage from './extenders/extendPage';
 import extendUserControls from './extenders/extendUserControls';
 import addAnonymousBadges from './extenders/addAnonymousBadges';
 
@@ -16,9 +15,14 @@ app.initializers.add('flarum-gdpr', () => {
 
   extendUserSettingsPage();
   extendHeaderSecondary();
-  extendPage();
   extendUserControls();
   addAnonymousBadges();
+
+  if (app.data.gdprErasureCancelled === true) {
+    app.alerts.show({ type: 'success' }, app.translator.trans('flarum-gdpr.forum.erasure_request_cancelled'));
+  } else if (app.data.gdprErasureSubmitted === true) {
+    app.alerts.show({ type: 'success' }, app.translator.trans('flarum-gdpr.forum.erasure_request_submitted'));
+  }
 });
 
 // Expose compat API

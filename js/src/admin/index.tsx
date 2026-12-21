@@ -20,6 +20,12 @@ app.initializers.add('flarum-gdpr', () => {
       );
     })
     .registerSetting({
+      setting: 'flarum-gdpr.erasure-sms-template',
+      type: 'string',
+      label: app.translator.trans('flarum-gdpr.admin.settings.erasure_sms_template'),
+      help: app.translator.trans('flarum-gdpr.admin.settings.erasure_sms_template_help'),
+    })
+    .registerSetting({
       setting: 'flarum-gdpr.allow-anonymization',
       label: app.translator.trans('flarum-gdpr.admin.settings.allow_anonymization'),
       help: app.translator.trans('flarum-gdpr.admin.settings.allow_anonymization_help'),

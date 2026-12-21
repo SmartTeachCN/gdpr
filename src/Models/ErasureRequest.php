@@ -13,6 +13,7 @@ use Carbon\Carbon;
 use Flarum\Database\AbstractModel;
 use Flarum\Database\ScopeVisibilityTrait;
 use Flarum\User\User;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
@@ -36,7 +37,8 @@ class ErasureRequest extends AbstractModel
 {
     use ScopeVisibilityTrait;
 
-    const STATUS_AWAITING_USER_CONFIRMATION = 'awaiting_user_confirmation';
+    const COOLING_HOURS = 168;
+    const STATUS_COOLING_OFF = 'cooling_off';
     const STATUS_USER_CONFIRMED = 'user_confirmed';
     const STATUS_CANCELLED = 'cancelled';
     const STATUS_PROCESSED = 'processed';
@@ -66,8 +68,12 @@ class ErasureRequest extends AbstractModel
         return $this->belongsTo(User::class, 'processed_by');
     }
 
-    public function isConfirmed(): bool
+    public static function coolingOff(): Builder
     {
-        return $this->status === ErasureRequest::STATUS_USER_CONFIRMED && $this->user_confirmed_at;
+        return static::query()
+            ->where('status', self::STATUS_COOLING_OFF)
+            ->whereNotNull('user_id')
+            ->whereNull('processed_at')
+            ->whereNull('cancelled_at');
     }
 }
