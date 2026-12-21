@@ -172,9 +172,10 @@ class RequestErasureTest extends TestCase
         $this->assertSame($matches[0], $context['reference']);
         $this->assertSame($reason, $context['reason']);
         $this->assertSame($expectedFields, array_diff_key($context, ['reference' => true, 'reason' => true]));
-        $publicError = json_encode($error, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        $publicError = json_encode($error, JSON_THROW_ON_ERROR);
         foreach ($expectedFields as $value) {
-            $this->assertStringNotContainsString($value, $publicError);
+            $this->assertStringNotContainsString(json_encode($value, JSON_THROW_ON_ERROR), $publicError);
+            $this->assertStringNotContainsString($value, $error['detail']);
         }
         $diagnostics = json_encode([$error, $context], JSON_THROW_ON_ERROR);
         foreach ([self::PHONE, self::TEMPLATE, 'private erasure reason', 'private-sdk-message', 'too-obscure'] as $private) {
@@ -305,6 +306,44 @@ class RequestErasureTest extends TestCase
         $this->assertSmsFailure($reason, $expectedCode === null ? [] : ['provider_code' => $expectedCode], $locale);
         $this->assertNotNull(AccessToken::findValid($session->token));
         $this->assertNotNull(AccessToken::findValid($remember->token));
+    }
+
+    public static function failureKinds(): array
+    {
+        return [
+            'network' => ['transport_error', 'GuzzleHttp\Exception\ConnectException'],
+            'TLS' => ['transport_error', 'GuzzleHttp\Exception\RequestException'],
+            'runtime' => ['sdk_error', 'TypeError'],
+            'malformed response' => ['invalid_response', null],
+            'provider exception' => ['provider_error', 'Darabonba\OpenApi\Exceptions\ServerException'],
+        ];
+    }
+
+    /** @dataProvider failureKinds */
+    public function test_unknown_acceptance_includes_only_safe_failure_metadata(string $kind, ?string $type): void
+    {
+        if (!property_exists(SendFailedException::class, 'failureKind')) {
+            $this->markTestSkipped('Installed aliyun-sms predates failure classification.');
+        }
+
+        $this->bindPhone();
+        $this->sender()->expects($this->once())->method('send')->willThrowException(
+            new SendFailedException(failureKind: $kind, exceptionType: $type)
+        );
+        $this->assertSmsFailure('acceptance_unknown', array_filter(['failure_kind' => $kind, 'exception_type' => $type]));
+    }
+
+    public function test_invalid_failure_metadata_cannot_inject_log_content(): void
+    {
+        if (!property_exists(SendFailedException::class, 'failureKind')) {
+            $this->markTestSkipped('Installed aliyun-sms predates failure classification.');
+        }
+
+        $this->bindPhone();
+        $this->sender()->expects($this->once())->method('send')->willThrowException(
+            new SendFailedException(failureKind: 'private-sdk-message', exceptionType: "RuntimeException\nprivate-sdk-message")
+        );
+        $this->assertSmsFailure('acceptance_unknown');
     }
 
     public static function providerDetails(): array

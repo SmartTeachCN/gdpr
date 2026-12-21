@@ -110,6 +110,16 @@ final class RequestErasure
     {
         // Older aliyun-sms releases only expose providerCode. Never log the exception itself.
         $fields = [];
+        $kind = $failure->failureKind ?? null;
+        if (in_array($kind, ['provider_error', 'transport_error', 'sdk_error', 'invalid_response'], true)) {
+            $fields['failure_kind'] = $kind;
+        }
+        $type = $failure->exceptionType ?? null;
+        if ($type !== null && strlen($type) <= 192 && preg_match('/^[A-Za-z_]\w*(?:\\\\[A-Za-z_]\w*)*$/D', $type)
+            && !preg_match('/[0-9]{11}/', $type)) {
+            $fields['exception_type'] = $type;
+        }
+
         $code = $failure->providerCode;
         if ($code !== null && preg_match('/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/D', $code)
             && !preg_match('/[0-9]{11}/', $code)) {
