@@ -67,8 +67,9 @@ flarum-gdpr:
         phone_missing: Add a mobile number to your SmartTeachCN account before requesting account closure.
         phone_unverified: Verify your mobile number in your SmartTeachCN account before requesting account closure.
         phone_invalid: A valid mainland China mobile number is required. Check the country and number in your SmartTeachCN account.
-        sms_unavailable: SMS notifications are unavailable. Your request was not submitted. Contact an administrator.
-        sms_failed: We couldn't send the SMS notification. The cooling-off period hasn't started. Please try again later.
+        sms_unavailable: "SMS notifications are unavailable. Your request was not submitted. Contact an administrator with reference: {reference}"
+        sms_rejected: "The SMS provider rejected the notification. The cooling-off period has not started. Contact an administrator with reference: {reference}"
+        sms_unknown: "We could not confirm SMS acceptance. The cooling-off period has not started. Do not resubmit. Contact an administrator with reference: {reference}"
         already_requested: You already have a pending account closure request.
         anonymization_disabled: Self-service account closure is unavailable because anonymization is disabled. Contact an administrator.
         incorrect_password: Incorrect password

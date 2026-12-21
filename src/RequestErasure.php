@@ -10,6 +10,7 @@ use Flarum\Settings\SettingsRepositoryInterface;
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
 use InvalidArgumentException;
+use Psr\Log\LoggerInterface;
 use SmartTeachCN\AliyunSms\Contracts\SmsSenderInterface;
 use SmartTeachCN\AliyunSms\Exceptions\ConfigurationException;
 use SmartTeachCN\AliyunSms\Exceptions\SendFailedException;
@@ -22,6 +23,7 @@ final class RequestErasure
         private SettingsRepositoryInterface $settings,
         private TranslatorInterface $translator,
         private VerifiedPhoneResolver $phones,
+        private LoggerInterface $log,
         private ?SmsSenderInterface $sms = null
     ) {
     }
@@ -77,8 +79,11 @@ final class RequestErasure
     private function notify(User $user): void
     {
         $template = trim((string) $this->settings->get('flarum-gdpr.erasure-sms-template'));
-        if (!$this->sms || $template === '') {
-            throw $this->error('sms', 'sms_unavailable');
+        if (!$this->sms) {
+            throw $this->smsError('sender_missing');
+        }
+        if ($template === '') {
+            throw $this->smsError('template_missing');
         }
 
         $phone = $this->phones->forUser($user);
@@ -88,11 +93,36 @@ final class RequestErasure
 
         try {
             $this->sms->send($phone, $template);
-        } catch (ConfigurationException $e) {
-            throw $this->error('sms', 'sms_unavailable');
-        } catch (InvalidArgumentException|SendFailedException $e) {
-            throw $this->error('sms', 'sms_failed');
+        } catch (ConfigurationException) {
+            throw $this->smsError('configuration');
+        } catch (InvalidArgumentException) {
+            throw $this->smsError('invalid_argument');
+        } catch (SendFailedException $e) {
+            throw $this->smsError($e->outcomeUnknown ? 'acceptance_unknown' : 'provider_rejected', $e->providerCode);
         }
+    }
+
+    private function smsError(string $reason, ?string $providerCode = null): ValidationException
+    {
+        $reference = 'SMS-'.bin2hex(random_bytes(8));
+
+        // Never include SDK messages, request data or exception traces in diagnostics.
+        $context = ['reference' => $reference, 'reason' => $reason];
+        if ($providerCode !== null && preg_match('/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/D', $providerCode)
+            && !preg_match('/[0-9]{11}/', $providerCode)) {
+            $context['provider_code'] = $providerCode;
+        }
+        $this->log->warning('gdpr.erasure.sms_failed', $context);
+
+        $key = match ($reason) {
+            'provider_rejected' => 'sms_rejected',
+            'acceptance_unknown' => 'sms_unknown',
+            default => 'sms_unavailable',
+        };
+
+        return new ValidationException([
+            'sms' => $this->translator->trans('flarum-gdpr.api.'.$key, ['{reference}' => $reference]),
+        ]);
     }
 
     private function error(string $field, string $key): ValidationException

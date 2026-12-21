@@ -24,8 +24,9 @@ flarum-gdpr:
         phone_missing: 请先在 SmartTeachCN 统一身份认证服务中绑定手机号，再申请注销账号。
         phone_unverified: 请先在 SmartTeachCN 统一身份认证服务中完成手机号验证，再申请注销账号。
         phone_invalid: 注销通知仅支持有效的中国大陆手机号，请检查 SmartTeachCN 账号的国家或地区和手机号。
-        sms_unavailable: 短信通知服务不可用，注销申请未提交。请联系管理员。
-        sms_failed: 通知短信发送失败，注销冷静期尚未开始。请稍后重试。
+        sms_unavailable: 短信通知服务不可用，注销申请未提交。请联系管理员并提供排查编号：{reference}
+        sms_rejected: 短信服务商拒绝了发送请求，注销冷静期尚未开始。请联系管理员并提供排查编号：{reference}
+        sms_unknown: 暂时无法确认短信是否已受理，注销冷静期尚未开始。请勿重复提交，请联系管理员并提供排查编号：{reference}
         already_requested: 你已有一份待处理的账号注销申请，请勿重复提交。
         anonymization_disabled: 本站未启用匿名化处理，暂不支持自助注销账号。请联系管理员。
         incorrect_password: 密码错误。
