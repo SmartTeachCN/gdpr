@@ -1,6 +1,7 @@
 import 'flarum/forum/ForumApplication';
 import 'flarum/common/models/User';
 import 'flarum/forum/components/SettingsPage';
+import type ErasureRequest from '../common/models/ErasureRequest';
 
 declare module 'flarum/forum/ForumApplication' {
   import ErasureRequestsListState from '../forum/states/ErasureRequestsListState';
@@ -16,7 +17,7 @@ declare module 'flarum/common/models/User' {
   export default interface User {
     canModerateExports(): boolean;
     anonymized(): boolean;
-    erasureRequest: ErasureRequest;
+    erasureRequest(): ErasureRequest | false | null | undefined;
   }
 }
 

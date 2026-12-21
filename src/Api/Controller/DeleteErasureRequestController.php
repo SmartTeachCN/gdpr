@@ -44,7 +44,13 @@ class DeleteErasureRequestController extends AbstractDeleteController
         $erasureRequest->user_confirmed_at = null;
         $erasureRequest->verification_token = null;
 
-        $erasureRequest->save();
+        $cancelled = ErasureRequest::query()->whereKey($id)
+            ->where('status', $erasureRequest->getOriginal('status'))
+            ->whereNull('processed_at')
+            ->update($erasureRequest->getDirty());
+        if (!$cancelled) {
+            throw new PermissionDeniedException();
+        }
 
         $this->notifications->sync(new ErasureRequestCancelledBlueprint($erasureRequest), [$erasureRequest->user]);
     }

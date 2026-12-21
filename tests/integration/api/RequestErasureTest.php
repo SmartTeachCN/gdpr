@@ -9,27 +9,49 @@
 
 namespace Flarum\Gdpr\Tests\integration\api;
 
+use Carbon\Carbon;
+use Flarum\Gdpr\Contracts\VerifiedPhoneResolver;
 use Flarum\Gdpr\Models\ErasureRequest;
+use Flarum\Http\AccessToken;
+use Flarum\Http\RememberAccessToken;
+use Flarum\Http\SessionAccessToken;
 use Flarum\Notification\Notification;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use Flarum\Testing\integration\TestCase;
+use Flarum\User\Command\RegisterUser;
+use Flarum\User\Command\RegisterUserHandler;
+use Flarum\User\Guest;
+use Flarum\User\RegistrationToken;
+use Flarum\User\User;
+use Illuminate\Mail\Events\MessageSending;
+use PHPUnit\Framework\MockObject\MockObject;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use SmartTeachCN\AliyunSms\Contracts\SmsSenderInterface;
+use SmartTeachCN\AliyunSms\Exceptions\ConfigurationException;
+use SmartTeachCN\AliyunSms\Exceptions\SendFailedException;
 
 class RequestErasureTest extends TestCase
 {
     use RetrievesAuthorizedUsers;
 
-    public function setUp(): void
+    private const ENDPOINT = '/api/user-erasure-requests';
+    private const PHONE = 'mock-verified-number';
+    private const TEMPLATE = 'mock-notification-template';
+
+    protected function setUp(): void
     {
         parent::setUp();
         $this->extension('flarum-gdpr');
-
         $this->setting('mail_driver', 'log');
         $this->setting('forum_title', 'Flarum Test');
+        $this->setting('flarum-gdpr.erasure-sms-template', self::TEMPLATE);
+        Carbon::setTestNow(Carbon::now('UTC')->startOfSecond());
 
         $this->prepareDatabase([
             'users' => [
                 $this->normalUser(),
-                ['id' => 3, 'username' => 'moderator', 'password' => '$2y$10$LO59tiT7uggl6Oe23o/O6.utnF6ipngYjvMvaxo1TciKqBttDNKim', 'email' => 'moderator@machine.local', 'is_email_confirmed' => 1],
+                ['id' => 3, 'username' => 'moderator', 'email' => 'moderator@machine.local'] + $this->normalUser(),
             ],
             'group_user' => [
                 ['user_id' => 3, 'group_id' => 4],
@@ -40,193 +62,273 @@ class RequestErasureTest extends TestCase
         ]);
     }
 
-    public function tearDown(): void
+    protected function tearDown(): void
     {
+        Carbon::setTestNow();
         parent::tearDown();
-
-        Notification::query()->delete();
-        ErasureRequest::query()->delete();
     }
 
-    /**
-     * @test
-     */
+    private function bindPhone(?string $phone = self::PHONE, int $userId = 2): void
+    {
+        $resolver = $this->createMock(VerifiedPhoneResolver::class);
+        $resolver->method('forUser')->willReturnCallback(
+            static fn (User $user) => $user->id === $userId ? $phone : null
+        );
+        $this->app()->getContainer()->instance(VerifiedPhoneResolver::class, $resolver);
+    }
+
+    private function sender(): MockObject
+    {
+        $sender = $this->createMock(SmsSenderInterface::class);
+        $this->app()->getContainer()->instance(SmsSenderInterface::class, $sender);
+
+        return $sender;
+    }
+
+    private function expectNotification(int $userId = 2): void
+    {
+        $this->bindPhone(userId: $userId);
+        $this->sender()->expects($this->once())->method('send')
+            ->willReturnCallback(static function (string $phone, string $templateId, array $parameters = []) {
+                self::assertSame(self::PHONE, $phone);
+                self::assertSame(self::TEMPLATE, $templateId);
+                self::assertSame([], $parameters);
+
+                // Time spent awaiting provider acceptance isn't part of the cooling-off period.
+                Carbon::setTestNow(Carbon::now('UTC')->addSeconds(5));
+            });
+    }
+
+    private function submission(?string $reason = null, ?string $password = 'too-obscure', int $userId = 2): ServerRequestInterface
+    {
+        $json = ['data' => ['attributes' => $reason === null ? [] : ['reason' => $reason]]];
+        if ($password !== null) {
+            $json['meta'] = ['password' => $password];
+        }
+
+        return $this->request('POST', self::ENDPOINT, ['authenticatedAs' => $userId, 'json' => $json]);
+    }
+
+    private function assertAccepted(ResponseInterface $response, ?string $reason = null, int $userId = 2): ErasureRequest
+    {
+        $this->assertSame(201, $response->getStatusCode());
+        $data = json_decode((string) $response->getBody(), true)['data'];
+        $this->assertSame('user-erasure-requests', $data['type']);
+        $this->assertSame('cooling_off', $data['attributes']['status']);
+        $this->assertArrayNotHasKey('verificationToken', $data['attributes']);
+
+        $erasure = ErasureRequest::query()->findOrFail($data['id']);
+        $this->assertSame($userId, $erasure->user_id);
+        $this->assertSame('cooling_off', $erasure->status);
+        $this->assertSame($reason, $erasure->reason);
+        $this->assertSame(Carbon::now('UTC')->toDateTimeString(), $erasure->getRawOriginal('created_at'));
+        $this->assertNull($erasure->verification_token);
+        $this->assertNull($erasure->user_confirmed_at);
+        $this->assertNull($erasure->confirmation_ip);
+        $this->assertNull($erasure->cancelled_at);
+        $this->assertNull($erasure->processed_by);
+        $this->assertNull($erasure->processor_comment);
+        $this->assertNull($erasure->processed_at);
+        $this->assertNull($erasure->processed_mode);
+        $this->assertFalse(Notification::query()->where('user_id', $userId)->where('type', 'gdpr_erasure_confirm')->exists());
+
+        return $erasure;
+    }
+
+    private function submitExpectingRejection(ServerRequestInterface $submission): void
+    {
+        $requests = ErasureRequest::query()->where('user_id', 2);
+        $before = $requests->first()?->getAttributes();
+        $response = $this->send($submission);
+
+        $this->assertSame(422, $response->getStatusCode());
+        $error = json_decode((string) $response->getBody(), true)['errors'][0];
+        $this->assertSame('validation_error', $error['code']);
+        $this->assertNotEmpty($error['detail']);
+        $this->assertSame($before, $requests->first()?->getAttributes());
+        $this->assertNotNull(AccessToken::findValid($submission->getAttribute('tests_token')));
+    }
+
+    private function assertPasswordRequired(int $userId, bool $required): void
+    {
+        $response = $this->send($this->request('GET', '/api', ['authenticatedAs' => $userId]));
+        $this->assertSame(200, $response->getStatusCode());
+
+        $this->assertSame($required, json_decode((string) $response->getBody(), true)['data']['attributes']['erasurePasswordRequired']);
+    }
+
+    /** @test */
     public function guest_cannot_request_erasure()
     {
-        $response = $this->send(
-            $this->request(
-                'POST',
-                '/api/user-erasure-requests',
-            )->withAttribute('bypassCsrfToken', true)
-        );
+        $this->sender()->expects($this->never())->method('send');
+        $response = $this->send($this->request('POST', self::ENDPOINT)->withAttribute('bypassCsrfToken', true));
 
-        $this->assertEquals(401, $response->getStatusCode());
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertFalse(ErasureRequest::query()->exists());
+    }
+
+    public static function invalidPasswords(): array
+    {
+        return ['incorrect' => ['wrong-password'], 'omitted' => [null]];
     }
 
     /**
      * @test
+     * @dataProvider invalidPasswords
      */
-    public function user_providing_incorrect_password_cannot_request_erasure()
+    public function local_user_must_provide_the_correct_password(?string $password)
     {
-        $response = $this->send(
-            $this->request(
-                'POST',
-                '/api/user-erasure-requests',
-                [
-                    'authenticatedAs' => 2,
-                    'json'            => [
-                        'data' => [
-                            'attributes' => [
-                                'reason' => 'I want to be forgotten',
+        $this->bindPhone();
+        $this->sender()->expects($this->never())->method('send');
+        $this->submitExpectingRejection($this->submission(password: $password));
+    }
 
-                            ],
-                            'meta'   => [
-                                'password' => 'wrong-password',
-                            ],
-                        ],
-                    ],
-                ]
-            )->withAttribute('bypassCsrfToken', true)
-        );
+    /** @test */
+    public function normal_user_starts_cooling_off_by_sms_without_confirmation_email()
+    {
+        $this->expectNotification();
+        $this->assertPasswordRequired(2, true);
+        $this->app()->getContainer()->make('events')->listen(MessageSending::class, static function () {
+            self::fail('Erasure submission must not send email.');
+        });
 
-        $this->assertEquals(422, $response->getStatusCode());
+        $reason = 'I want to be forgotten';
+        $this->assertAccepted($this->send($this->submission($reason)), $reason);
+    }
 
-        $body = json_decode($response->getBody()->getContents(), true);
+    /** @test */
+    public function submission_without_reason_invalidates_current_and_other_devices_only_for_the_requester()
+    {
+        $this->expectNotification();
+        $session = SessionAccessToken::generate(2);
+        $remember = RememberAccessToken::generate(2);
+        $otherUser = RememberAccessToken::generate(3);
+        $submission = $this->submission();
 
-        $this->assertEquals('validation_error', $body['errors'][0]['code']);
-        $this->assertEquals('Incorrect password', $body['errors'][0]['detail']);
+        $this->assertAccepted($this->send($submission));
+        $this->assertNull(AccessToken::findValid($submission->getAttribute('tests_token')));
+        $this->assertNull(AccessToken::findValid($session->token));
+        $this->assertNull(AccessToken::findValid($remember->token));
+        $this->assertNotNull(AccessToken::findValid($otherUser->token));
+    }
+
+    /** @test */
+    public function oauth_registration_with_a_core_generated_password_can_submit_without_a_password()
+    {
+        $this->setting('allow_sign_up', '1');
+        $container = $this->app()->getContainer();
+        $token = RegistrationToken::generate('passport', 'external-id', ['email' => 'oauth@example.test'], []);
+        $token->save();
+        $user = $container->make(RegisterUserHandler::class)->handle(new RegisterUser(new Guest(), [
+            'attributes' => ['username' => 'oauth', 'token' => $token->token],
+        ]));
+        $this->assertNotEmpty($user->password);
+        $this->assertTrue($user->loginProviders()->where('provider', 'passport')->exists());
+
+        $this->expectNotification($user->id);
+        $this->assertPasswordRequired($user->id, false);
+        $submission = $this->submission(password: null, userId: $user->id);
+        $this->assertAccepted($this->send($submission), userId: $user->id);
+    }
+
+    public static function smsFailures(): array
+    {
+        return [
+            'provider rejected' => [false],
+            'acceptance unknown' => [true],
+            'missing credentials' => [null],
+        ];
     }
 
     /**
      * @test
+     * @dataProvider smsFailures
      */
-    public function normal_user_can_request_erasure_and_recieves_notification_to_confirm()
+    public function sms_failure_does_not_start_cooling_off_or_revoke_sessions(?bool $unknown)
     {
-        $response = $this->send(
-            $this->request(
-                'POST',
-                '/api/user-erasure-requests',
-                [
-                    'authenticatedAs' => 2,
-                    'json'            => [
-                        'data' => [
-                            'attributes' => [
-                                'reason' => 'I want to be forgotten',
+        $error = $unknown === null ? new ConfigurationException() : new SendFailedException($unknown);
+        $this->bindPhone();
+        $this->sender()->expects($this->once())->method('send')->willThrowException($error);
+        $session = SessionAccessToken::generate(2);
+        $remember = RememberAccessToken::generate(2);
 
-                            ],
-                        ],
-                        'meta'   => [
-                            'password' => 'too-obscure',
-                        ],
-                    ],
-                ]
-            )->withAttribute('bypassCsrfToken', true)
-        );
-
-        $this->assertEquals(201, $response->getStatusCode());
-
-        $body = json_decode($response->getBody()->getContents(), true);
-
-        $this->assertEquals('user-erasure-requests', $body['data']['type']);
-
-        $erasureId = $body['data']['id'];
-        $this->assertNotNull($erasureId);
-
-        $erasureRequest = ErasureRequest::query()->find($erasureId);
-
-        $this->assertNotNull($erasureRequest);
-        $this->assertIsString($erasureRequest->verification_token);
-        $this->assertEquals('awaiting_user_confirmation', $erasureRequest->status);
-        $this->assertEquals('I want to be forgotten', $erasureRequest->reason);
-        $this->assertNotNull($erasureRequest->created_at);
-        $this->assertNull($erasureRequest->user_confirmed_at);
-        $this->assertNull($erasureRequest->processed_by);
-        $this->assertNull($erasureRequest->processor_comment);
-        $this->assertNull($erasureRequest->processed_at);
-        $this->assertNull($erasureRequest->processed_mode);
-
-        $notification = Notification::query()->where('user_id', 2)->where('type', 'gdpr_erasure_confirm')->orderBy('id', 'desc')->first();
-
-        $this->assertNotNull($notification);
+        $this->submitExpectingRejection($this->submission());
+        $this->assertNotNull(AccessToken::findValid($session->token));
+        $this->assertNotNull(AccessToken::findValid($remember->token));
     }
 
-    /**
-     * @test
-     */
-    public function user_can_request_erasure_without_giving_reason()
+    /** @test */
+    public function user_without_a_verified_phone_cannot_submit()
     {
-        $response = $this->send(
-            $this->request(
-                'POST',
-                '/api/user-erasure-requests',
-                [
-                    'authenticatedAs' => 2,
-                    'json'            => [
-                        'data' => [
-                            'attributes' => [
-
-                            ],
-                        ],
-                        'meta' => [
-                            'password' => 'too-obscure',
-                        ],
-                    ],
-                ]
-            )->withAttribute('bypassCsrfToken', true)
-        );
-
-        $this->assertEquals(201, $response->getStatusCode());
-
-        $body = json_decode($response->getBody()->getContents(), true);
-
-        $this->assertEquals('user-erasure-requests', $body['data']['type']);
-
-        $erasureId = $body['data']['id'];
-        $this->assertNotNull($erasureId);
-
-        $erasureRequest = ErasureRequest::query()->find($erasureId);
-
-        $this->assertNotNull($erasureRequest);
-        $this->assertIsString($erasureRequest->verification_token);
-        $this->assertEquals('awaiting_user_confirmation', $erasureRequest->status);
-        $this->assertNull($erasureRequest->reason);
-        $this->assertNotNull($erasureRequest->created_at);
-        $this->assertNull($erasureRequest->user_confirmed_at);
-        $this->assertNull($erasureRequest->processed_by);
-        $this->assertNull($erasureRequest->processor_comment);
-        $this->assertNull($erasureRequest->processed_at);
-        $this->assertNull($erasureRequest->processed_mode);
-
-        $notification = Notification::query()->where('user_id', 2)->where('type', 'gdpr_erasure_confirm')->orderBy('id', 'desc')->first();
-
-        $this->assertNotNull($notification);
+        $this->bindPhone(null);
+        $this->sender()->expects($this->never())->method('send');
+        $this->submitExpectingRejection($this->submission());
     }
 
-    /**
-     * @test
-     */
-    public function moderator_with_permission_does_not_see_requests_pending_confirmation()
+    /** @test */
+    public function local_password_does_not_replace_a_passport_binding()
     {
-        $this->normal_user_can_request_erasure_and_recieves_notification_to_confirm();
+        $this->sender()->expects($this->never())->method('send');
+        $this->submitExpectingRejection($this->submission());
+    }
 
-        $response = $this->send(
-            $this->request(
-                'GET',
-                '/api/user-erasure-requests',
-                [
-                    'authenticatedAs' => 3,
-                ]
-            )->withAttribute('bypassCsrfToken', true)
-        );
+    /** @test */
+    public function missing_sms_template_prevents_submission()
+    {
+        $this->setting('flarum-gdpr.erasure-sms-template', '');
+        $this->bindPhone();
+        $this->sender()->expects($this->never())->method('send');
+        $this->submitExpectingRejection($this->submission());
+    }
 
-        $this->assertEquals(200, $response->getStatusCode());
+    /** @test */
+    public function missing_sms_sender_prevents_submission()
+    {
+        $this->bindPhone();
+        $this->assertFalse($this->app()->getContainer()->bound(SmsSenderInterface::class));
+        $this->submitExpectingRejection($this->submission());
+    }
 
-        $body = json_decode($response->getBody()->getContents(), true);
+    /** @test */
+    public function duplicate_submission_does_not_resend_sms_or_restart_cooling_off()
+    {
+        $this->bindPhone();
+        $this->sender()->expects($this->never())->method('send');
+        ErasureRequest::query()->create([
+            'user_id' => 2,
+            'status' => 'cooling_off',
+            'reason' => 'Original reason',
+            'created_at' => Carbon::now('UTC')->subDays(2),
+        ]);
 
-        $this->assertEmpty($body['data']);
+        $this->submitExpectingRejection($this->submission('New reason'));
+    }
 
-        $erasureRequests = ErasureRequest::query()->where('user_id', 2)->get();
+    /** @test */
+    public function resubmitting_a_cancelled_request_starts_a_fresh_cooling_off_period()
+    {
+        $this->expectNotification();
+        $cancelled = ErasureRequest::query()->create([
+            'user_id' => 2,
+            'status' => 'cancelled',
+            'reason' => 'Old reason',
+            'created_at' => Carbon::now('UTC')->subDays(10),
+            'cancelled_at' => Carbon::now('UTC')->subDays(9),
+            'confirmation_ip' => '192.0.2.1',
+        ]);
 
-        $this->assertNotEmpty($erasureRequests);
+        $new = $this->assertAccepted($this->send($this->submission()));
+        $this->assertSame($cancelled->id, $new->id);
+    }
+
+    /** @test */
+    public function moderator_with_permission_does_not_see_requests_in_cooling_off()
+    {
+        $this->expectNotification();
+        $this->assertAccepted($this->send($this->submission()));
+        $response = $this->send($this->request('GET', self::ENDPOINT, ['authenticatedAs' => 3]));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame([], json_decode((string) $response->getBody(), true)['data']);
     }
 }

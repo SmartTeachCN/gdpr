@@ -4,16 +4,43 @@ This extension allows users increasing control over their data.
 
 ### Requirements
 
-- `flarum/core` - `v1.8.6` or higher
-- `PHP` - `8.0` or higher
+- `flarum/core` `^1.8.6`. This fork still uses 1.x API controllers, serializers and JavaScript. Do not install it on 2.x without porting those layers.
+- PHP 8.1+ for the SMS integration. Use the reviewed fork, not the upstream package of the same name.
 
 ### Installation or update
 
-Install manually with composer:
+Configure Composer repositories for this fork and the private `smartteachcn/aliyun-sms` package in the **forum root**. Pin reviewed revisions. Composer does not inherit repositories from extensions. Install both packages, enable `smartteachcn-aliyun-sms` and configure its credentials and default signature there. Do not put credentials in GDPR.
 
-```sh
-composer require flarum/gdpr:"*"
+Before accepting requests:
+
+1. Configure the server-side Casdoor lookup below. Confirm that the deployed Passport identity and the Casdoor user ID match before enabling requests. An existing site binding of `Flarum\Gdpr\Contracts\VerifiedPhoneResolver` takes precedence over the default Casdoor resolver.
+2. Enable anonymization. In the GDPR settings enter the approved **notification** template ID (`flarum-gdpr.erasure-sms-template`); use a static template with no variables describing the seven-day deadline and login cancellation. Missing binding, missing configuration or a send error returns HTTP 422 without starting a timer. Acceptance means the provider accepted the send, not guaranteed delivery. Never automatically retry an unknown SMS outcome.
+3. Back up the database and assets. Pause old scheduler and queue workers; inspect outstanding erasure jobs before upgrading. Run `php flarum migrate` and `php flarum cache:clear`, then restart workers on the new code. Do not run old workers against the new state.
+4. Run `php flarum schedule:run` **every minute** from the forum root under the forum account, e.g. `* * * * * cd /path/to/forum && php flarum schedule:run`. Check `php flarum schedule:list`. `php flarum gdpr:process-erase-requests` also executes due erasures immediately; it is not a dry run. Keep web and CLI clocks synchronized (UTC), use transactional InnoDB tables and shared session/cache storage on multi-node sites.
+
+### Casdoor phone lookup
+
+Add this entry to the forum's server-only `config.php` return array. Supply the four environment variables to the PHP worker from your secret manager. Never add them to the GDPR admin settings or frontend. Use an HTTPS service base URL without `/api`, credentials, query or fragment. The organization is the Casdoor **owner**, not its display name.
+
+```php
+'gdpr_casdoor' => [
+    'endpoint' => getenv('CASDOOR_ENDPOINT'),
+    'organization' => getenv('CASDOOR_ORGANIZATION'),
+    'client_id' => getenv('CASDOOR_CLIENT_ID'),
+    'client_secret' => getenv('CASDOOR_CLIENT_SECRET'),
+    'allow_legacy_erasure_phone' => false,
+],
 ```
+
+The application needs permission to read the intended organization's users and their unmasked phone fields. The resolver makes one Basic-authenticated `GET /api/get-user?owner=…&userId=…` without following redirects. It does not write to Casdoor, store the number in Flarum, or return the profile to the browser. There is no database migration for this integration.
+
+**Deployment checks:** verify the deployed image tag/digest and a redacted response from an authorized test environment. [Casdoor v1.833.0 `/api/user`](https://github.com/casdoor/casdoor/blob/v1.833.0/controllers/account.go#L516-L533) returns `User.Id` in `id` for [FoF Passport 1.1.1](https://github.com/FriendsOfFlarum/passport/blob/1.1.1/src/ResourceOwner.php). Verify `fof-passport.app_user_url` and any custom resource-owner field mapping: `/api/userinfo` uses `sub` instead. Only one `passport` binding is accepted; `login_providers.identifier` must be the exact Casdoor user ID, not `owner/name`, a username, or the Flarum ID. Resolve multiple bindings manually.
+
+[GetUser](https://github.com/casdoor/casdoor/blob/v1.833.0/controllers/user.go#L145-L241) must return HTTP 200, `status: "ok"` and `data.id` / `data.owner` matching the request. A valid string `phone` and mainland `countryCode` (`CN`, `86` or `+86`) are required in both modes. Masked or invalid numbers and lookup errors stop submission before SMS or logout.
+
+**Strict by default.** Only JSON `phoneVerified: true` is accepted. On a legacy deployment that enforces SMS verification, explicitly set `gdpr_casdoor.allow_legacy_erasure_phone` to PHP boolean `true` in the server configuration above. This permits an **absent** `phoneVerified` field only for sending the account closure notification. A present `false`, `null`, number or string still fails. Omit the option or set it to `false` to restore strict mode. No password, OAuth or login checks change.
+
+[Casdoor v1.833.0](https://github.com/casdoor/casdoor/blob/v1.833.0/object/user.go#L66-L72) does not store this flag. Its [signup path](https://github.com/casdoor/casdoor/blob/v1.833.0/controllers/account.go#L155-L169) checks a supplied number when Phone is visible and verification is enabled; [self-service binding and changes](https://github.com/casdoor/casdoor/blob/v1.833.0/controllers/verification.go#L366-L453) check a code sent to the destination. Review administrator edits, imports and upstream identity-provider numbers separately. The exception is not proof that any particular number was verified. Disable it when the provider starts reporting verification status.
 
 ### Use
 
@@ -21,17 +48,15 @@ All forum users now have a `Personal Data` section within their account settings
 
 ![image](https://github.com/flarum/gdpr/assets/16573496/4e469956-709f-4ba3-a5fe-d3fcb0401b73)
 
-From here, users may self-service export their data from the forum, or start an erasure request. Erasure requests are queued up for admins/moderators to process. Any unprocessed requests that are still pending after 30 days will be processed automatically using the configured default method (Deletion or Anonymization).
+Users can export their data or request account erasure. Native users confirm their password. As in the existing fork, an authenticated account linked to a login provider does not have to supply a local password: Core also stores a random password hash for passwordless registrations and does not distinguish it from a chosen one.
 
-#### Erasure confirmation security
+After SMS acceptance, existing access tokens are revoked. No email link or SMS code is required. Signing in via the forum login form or a Core OAuth `ResponseFactory` callback (including FoF Passport 1.1.1) **before** 168 hours cancels the request and shows a notice. Restored sessions, API calls and token activity do not. Custom SSO paths that bypass Core's factory need separate integration.
 
-When a user clicks the email link to confirm their erasure request:
+At 168 hours the next scheduler run anonymizes the account using registered GDPR data types, even if the default for manual deletions is hard deletion. Posts remain under an anonymous identity; this does not redact personal details typed into post bodies. Processing is synchronous, not queued. Monitor command failures and logs: failed database changes roll back and retry on the next run. Filesystem changes and external listeners cannot be rolled back; custom processors must be idempotent. A failed completion email is logged without repeating erasure.
 
-- The one-time **verification token is invalidated** (set to `null`) so the same link cannot be re-used or re-confirm a request that has already been processed.
-- The **IP address** of the confirming client is stored in `confirmation_ip` on the erasure record, providing an audit trail for the confirmation event.
-- If the request has already been processed (status `processed` or `manual`), re-visiting the confirmation link returns a 422 error instead of silently resetting the request status.
+#### Upgrading existing requests
 
-The stored IP address is automatically purged after **90 days** by the `gdpr:clear-confirmation-ips` scheduled command (runs daily), limiting the period for which this data is retained in line with data-minimisation principles.
+`2026_12_21_000000_retire_email_confirmation` is a data migration only. It invalidates old verification links and cancels outstanding `awaiting_user_confirmation` rows; users must apply again. Already confirmed requests stay available for manual review only. Only new `cooling_off` rows use `created_at` as the SMS acceptance time. Processed/manual/cancelled records are not rescheduled. Rolling back cancels pending cooling periods and cannot restore retired links. Older code can again auto-process old confirmed rows after 30 days: review them before restarting any older scheduler. The daily `gdpr:clear-confirmation-ips` task still clears historical confirmation IPs after 90 days.
 
 #### Specifying which queue to use
 If your forum runs multiple queues, ie `low` and `high`, you may specify which queue jobs for this extension are run on in your skeleton's `extend.php` file:

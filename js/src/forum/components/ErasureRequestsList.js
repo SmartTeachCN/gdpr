@@ -10,8 +10,8 @@ import ProcessErasureRequestModal from './ProcessErasureRequestModal';
 
 export default class ErasureRequestsList extends Component {
   view() {
-    const erasureRequests = app.store.all('user-erasure-requests');
     const state = this.attrs.state;
+    const erasureRequests = state.forReview();
 
     return (
       <div className="NotificationList ErasureRequestsList">

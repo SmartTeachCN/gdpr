@@ -6,7 +6,6 @@ import fullTime from 'flarum/common/helpers/fullTime';
 import extractText from 'flarum/common/utils/extractText';
 import ItemList from 'flarum/common/utils/ItemList';
 import Stream from 'flarum/common/utils/Stream';
-import dayjs from 'dayjs';
 import type Mithril from 'mithril';
 import ErasureRequest from 'src/common/models/ErasureRequest';
 import UserCard from 'flarum/forum/components/UserCard';
@@ -65,11 +64,6 @@ export default class ProcessErasureRequestModal extends Modal<ProcessErasureRequ
       <ul className="ErasureRequest-timestamps helpText">
         <li>{app.translator.trans('flarum-gdpr.forum.process_erasure.requested_at', { date: fullTime(erasureRequest.createdAt()!) })}</li>
         {confirmedAt && <li>{app.translator.trans('flarum-gdpr.forum.process_erasure.confirmed_at', { date: fullTime(confirmedAt) })}</li>}
-        {confirmedAt && (
-          <li>
-            {app.translator.trans('flarum-gdpr.forum.process_erasure.eligible_at', { date: fullTime(dayjs(confirmedAt).add(30, 'day').toDate()) })}
-          </li>
-        )}
       </ul>,
       90
     );

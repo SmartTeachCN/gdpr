@@ -9,12 +9,28 @@
 
 namespace Flarum\Gdpr\Providers;
 
+use Flarum\Forum\Auth\ResponseFactory;
 use Flarum\Foundation\AbstractServiceProvider;
+use Flarum\Gdpr\CasdoorVerifiedPhoneResolver;
+use Flarum\Gdpr\Contracts\VerifiedPhoneResolver;
+use Flarum\Gdpr\Http\OAuthRememberer;
+use Flarum\Http\Rememberer;
+use GuzzleHttp\Client;
+use GuzzleHttp\ClientInterface;
 
 class GdprProvider extends AbstractServiceProvider
 {
     public function register()
     {
+        $this->container->bindIf(VerifiedPhoneResolver::class, CasdoorVerifiedPhoneResolver::class);
+        $this->container->when(CasdoorVerifiedPhoneResolver::class)
+            ->needs(ClientInterface::class)
+            ->give(fn () => new Client());
+
+        $this->container->when(ResponseFactory::class)
+            ->needs(Rememberer::class)
+            ->give(OAuthRememberer::class);
+
         /**
          * By default, we now deny any action on an anonymized user, ie `$actor->can('someAction', $user)` will return `deny`.
          *

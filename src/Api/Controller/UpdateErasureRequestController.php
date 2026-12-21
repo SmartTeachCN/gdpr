@@ -66,7 +66,16 @@ class UpdateErasureRequestController extends AbstractShowController
         $erasureRequest->processed_by = $actor->id;
         $erasureRequest->processor_comment = Arr::get($request->getParsedBody(), 'data.attributes.processor_comment');
 
-        $erasureRequest->save();
+        // Do not overwrite a cancellation or a fresh cooling period on the same row.
+        $claimed = ErasureRequest::query()->whereKey($id)
+            ->where('status', ErasureRequest::STATUS_USER_CONFIRMED)
+            ->whereNotNull('user_confirmed_at')
+            ->whereNull('cancelled_at')
+            ->whereNull('processed_at')
+            ->update($erasureRequest->getDirty());
+        if (!$claimed) {
+            throw new ValidationException(['user' => 'Erasure request is no longer pending.']);
+        }
 
         $this->queue->push(
             job: new ErasureJob($erasureRequest),

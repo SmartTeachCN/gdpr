@@ -1,0 +1,68 @@
+flarum-gdpr:
+    admin:
+        permissions:
+            process_erasure: 处理账号注销申请
+        settings:
+            allow_anonymization: 允许匿名化处理
+            allow_anonymization_help: 用户自助注销账号需要启用此项。7 天冷静期结束后，系统将自动注销账号，并对保留的历史帖子进行匿名化处理。
+            erasure_sms_template: 账号注销通知短信模板 ID
+            erasure_sms_template_help: 请使用阿里云已审核通过、不含变量或验证码的通知短信模板。模板内容应说明，7 天内重新登录账号将自动撤销注销申请。
+            allow_deletion: 允许删除账号及其内容
+            allow_deletion_help: 人工处理时可选择删除用户的所有帖子和评论，并从数据库中删除用户。请谨慎使用。
+            default_anonymous_username: 匿名用户的默认用户名
+            default_anonymous_username_help: 匿名化后，用户名将替换为此处设置的名称加上注销申请编号，例如 <code>Anonymous123</code>。
+            default_erasure: 默认注销方式
+            default_erasure_help: 此设置仅适用于人工注销。用户自助注销时始终采用匿名化处理。
+            default_erasure_options:
+                anonymization: 匿名化
+                deletion: 删除
+
+    api:
+        passport_unlinked: 当前账号尚未通过 Passport 关联 SmartTeachCN 身份，请先完成关联再申请注销。
+        passport_ambiguous: 当前账号关联了多个 Passport 身份，无法确定通知接收人，请联系管理员。
+        phone_unavailable: 暂时无法查询或核对 SmartTeachCN 身份，注销申请未提交。请稍后重试或联系管理员。
+        phone_missing: 请先在 SmartTeachCN 统一身份认证服务中绑定手机号，再申请注销账号。
+        phone_unverified: 请先在 SmartTeachCN 统一身份认证服务中完成手机号验证，再申请注销账号。
+        phone_invalid: 注销通知仅支持有效的中国大陆手机号，请检查 SmartTeachCN 账号的国家或地区和手机号。
+        sms_unavailable: 短信通知服务不可用，注销申请未提交。请联系管理员。
+        sms_failed: 通知短信发送失败，注销冷静期尚未开始。请稍后重试。
+        already_requested: 你已有一份待处理的账号注销申请，请勿重复提交。
+        anonymization_disabled: 本站未启用匿名化处理，暂不支持自助注销账号。请联系管理员。
+        incorrect_password: 密码错误。
+
+    forum:
+        erasure_requests:
+            empty_text: 暂无待处理的账号注销申请
+            item_text: "{name} 申请注销账号"
+            tooltip: 账号注销申请
+            title: 账号注销申请
+        erasure_request_submitted: 账号注销申请已提交，通知短信已发送，所有设备均已退出登录。7 天内重新登录即可撤销申请。
+        erasure_request_cancelled: 你已重新登录，账号注销申请已自动撤销。账号可正常使用。
+        settings:
+            data:
+                heading: 个人数据
+            request_erasure_button: 申请注销账号
+            request_erasure_help: 提交申请后，你将收到短信通知，所有设备将退出登录。7 天内重新登录会自动撤销申请。若未重新登录，系统将自动注销账号，并对保留的历史帖子进行匿名化处理。
+
+        process_erasure:
+            confirm: 确定以 {mode} 方式注销 {name} 的账号吗？
+            title: 处理账号注销申请
+            text: "{name} 已按原流程确认注销申请，需人工审核处理。"
+            requested_at: 申请时间：{date}
+            confirmed_at: 确认时间：{date}
+            comments_label: 备注（选填）
+            anonymization_button: 匿名化用户
+            deletion_button: 删除用户
+
+        request_erasure:
+            title: 申请注销账号
+            reason: 你填写的注销原因：{reason}
+            status:
+                user_confirmed: 你此前确认的注销申请正在等待人工审核。重新登录不会撤销这份申请。
+                cooling_off: 注销申请已提交。在提交申请后的 7 天内重新登录账号，系统将自动撤销申请。
+            text: 提交申请后，系统将向账号绑定的手机号发送通知短信，并让所有设备退出登录。无需输入短信验证码。
+            cooling_off: 7 天（168 小时）内重新登录账号，系统将自动撤销申请。若未重新登录，系统将自动注销账号，并对保留的历史帖子进行匿名化处理。
+            password_label: 当前密码
+            reason_label: 注销原因（选填）
+            cancel_button: 撤销注销申请
+            request_button: 提交注销申请并退出登录

@@ -34,7 +34,7 @@ export default class ErasureRequestsDropdown extends NotificationsDropdown<Erasu
       return app.forum.attribute('erasureRequestCount');
     }
 
-    return app.store.all('erasure-requests').length;
+    return this.attrs.state.forReview().length;
   }
 
   getNewCount() {

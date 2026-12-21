@@ -9,8 +9,9 @@ import type User from 'flarum/common/models/User';
 import type ErasureRequest from '../../common/models/ErasureRequest';
 
 export default class RequestErasureModal extends Modal {
-  reason: Stream<string>;
-  password: Stream<string>;
+  reason!: Stream<string>;
+  password!: Stream<string>;
+  private passwordRequired = app.forum.attribute<boolean>('erasurePasswordRequired');
   user!: User | null;
 
   oninit(vnode: Mithril.Vnode) {
@@ -41,7 +42,7 @@ export default class RequestErasureModal extends Modal {
   fields() {
     const items = new ItemList<Mithril.Children>();
 
-    const currRequest = this.user?.erasureRequest() as ErasureRequest | null;
+    const currRequest = this.user?.erasureRequest();
 
     if (currRequest && currRequest.status() !== 'cancelled') {
       items.add(
@@ -60,28 +61,30 @@ export default class RequestErasureModal extends Modal {
         );
       }
 
-      items.add(
-        'cancel',
-        <div className="Form-group">
-          {Button.component(
-            {
-              className: 'Button Button--primary Button--block',
-              onclick: this.oncancel.bind(this),
-              loading: this.loading,
-            },
-            app.translator.trans('flarum-gdpr.forum.request_erasure.cancel_button')
-          )}
-        </div>
-      );
+      if (currRequest.status() === 'user_confirmed') {
+        items.add(
+          'cancel',
+          <div className="Form-group">
+            <Button className="Button Button--primary Button--block" onclick={this.oncancel.bind(this)} loading={this.loading}>
+              {app.translator.trans('flarum-gdpr.forum.request_erasure.cancel_button')}
+            </Button>
+          </div>
+        );
+      }
     } else {
       items.add('text', <p className="helpText">{app.translator.trans('flarum-gdpr.forum.request_erasure.text')}</p>);
+      items.add('coolingOff', <p className="helpText">{app.translator.trans('flarum-gdpr.forum.request_erasure.cooling_off')}</p>);
 
-      if (!app.forum.attribute('passwordlessSignUp')) {
+      if (this.passwordRequired) {
         items.add(
           'password',
           <div className="Form-group">
             <input
               type="password"
+              name="password"
+              autocomplete="current-password"
+              required
+              disabled={this.loading}
               className="FormControl"
               bidi={this.password}
               placeholder={extractText(app.translator.trans('flarum-gdpr.forum.request_erasure.password_label'))}
@@ -94,6 +97,8 @@ export default class RequestErasureModal extends Modal {
         'reason',
         <div className="Form-group">
           <textarea
+            name="reason"
+            disabled={this.loading}
             className="FormControl"
             value={this.reason()}
             oninput={(e: Event) => {
@@ -115,6 +120,7 @@ export default class RequestErasureModal extends Modal {
               className: 'Button Button--primary Button--block',
               type: 'submit',
               loading: this.loading,
+              disabled: this.loading,
             },
             app.translator.trans('flarum-gdpr.forum.request_erasure.request_button')
           )}
@@ -125,48 +131,34 @@ export default class RequestErasureModal extends Modal {
     return items;
   }
 
-  oncancel(e: Event) {
-    this.loading = true;
-    m.redraw();
+  oncancel() {
+    const request = this.user?.erasureRequest();
+    if (!request || request.status() !== 'user_confirmed' || this.loading) return;
 
-    if (this.user) {
-      this.user
-        .erasureRequest()
-        .delete()
-        .then(() => {
-          this.loading = false;
-          m.redraw();
-        });
-    }
+    this.loading = true;
+    this.alertAttrs = null;
+
+    const done = this.loaded.bind(this);
+    request.delete({}, { errorHandler: this.onerror.bind(this) }).then(done, done);
   }
 
   data() {
-    // Status is set so that the proper confirmation message is displayed.
-    return {
-      reason: this.reason(),
-      status: 'user_confirmed',
-      relationships: { user: app.session.user },
-    };
+    return { reason: this.reason() };
   }
 
   onsubmit(e: Event) {
     e.preventDefault();
+    if (this.loading) return;
 
     this.loading = true;
+    this.alertAttrs = null;
 
     app.store
       .createRecord<ErasureRequest>('user-erasure-requests')
-      .save(this.data(), { meta: { password: this.password() } })
-      .then((erasureRequest) => {
-        if (this.user) {
-          this.user.pushData({ relationships: { erasureRequest } });
-        }
-        this.loading = false;
-        m.redraw();
+      .save(this.data(), {
+        meta: this.passwordRequired ? { password: this.password() } : undefined,
+        errorHandler: this.onerror.bind(this),
       })
-      .catch(() => {
-        this.loading = false;
-        m.redraw();
-      });
+      .then(() => window.location.replace(app.forum.attribute('baseUrl')), this.loaded.bind(this));
   }
 }

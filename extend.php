@@ -18,7 +18,9 @@ use Flarum\Extend;
 use Flarum\Gdpr\Api\Serializer\ExportSerializer;
 use Flarum\Gdpr\Api\Serializer\RequestErasureSerializer;
 use Flarum\Gdpr\Models\ErasureRequest;
+use Flarum\User\Event\LoggedIn;
 use Flarum\User\User;
+use Illuminate\Console\Scheduling\Event;
 
 return [
     (new Extend\Frontend('admin'))
@@ -27,13 +29,16 @@ return [
 
     (new Extend\Frontend('forum'))
         ->js(__DIR__.'/js/dist/forum.js')
-        ->css(__DIR__.'/resources/less/forum.less'),
+        ->css(__DIR__.'/resources/less/forum.less')
+        ->content(Http\ErasureNotices::class),
+
+    (new Extend\Event())
+        ->listen(LoggedIn::class, CancelOnLogin::class),
 
     new Extend\Locales(__DIR__.'/resources/locale'),
 
     (new Extend\Routes('forum'))
-        ->get('/gdpr/export/{file}', 'gdpr.export', Http\Controller\ExportController::class)
-        ->get('/gdpr/erasure/confirm/{token}', 'gdpr.erasure.confirm', Http\Controller\ConfirmErasureController::class),
+        ->get('/gdpr/export/{file}', 'gdpr.export', Http\Controller\ExportController::class),
 
     (new Extend\Routes('api'))
         ->remove('users.delete')
@@ -49,7 +54,6 @@ return [
 
     (new Extend\Notification())
         ->type(Notifications\ExportAvailableBlueprint::class, ExportSerializer::class, ['alert', 'email'])
-        ->type(Notifications\ConfirmErasureBlueprint::class, RequestErasureSerializer::class, ['email'])
         ->type(Notifications\ErasureRequestCancelledBlueprint::class, RequestErasureSerializer::class, ['alert', 'email']),
 
     (new Extend\Model(User::class))
@@ -72,7 +76,14 @@ return [
         ->attribute('canModerateExports', function (UserSerializer $serializer, User $user) {
             return $serializer->getActor()->can('exportFor', $user);
         })
-        ->hasOne('erasureRequest', RequestErasureSerializer::class),
+        ->relationship('erasureRequest', function (UserSerializer $serializer, User $user) {
+            $actor = $serializer->getActor();
+            if ($actor->id === $user->id || $actor->can('processErasure')) {
+                return $serializer->hasOne($user, RequestErasureSerializer::class, 'erasureRequest');
+            }
+
+            return null;
+        }),
 
     (new Extend\Settings())
         ->default('flarum-gdpr.allow-anonymization', true)
@@ -89,7 +100,7 @@ return [
         ->command(Console\DestroyExportsCommand::class)
         ->command(Console\ProcessEraseRequests::class)
         ->command(Console\ClearConfirmationIps::class)
-        ->schedule(Console\ProcessEraseRequests::class, Console\DailySchedule::class)
+        ->schedule(Console\ProcessEraseRequests::class, fn (Event $event) => $event->everyMinute()->withoutOverlapping(10))
         ->schedule(Console\DestroyExportsCommand::class, Console\DailySchedule::class)
         ->schedule(Console\ClearConfirmationIps::class, Console\DailySchedule::class),
 
