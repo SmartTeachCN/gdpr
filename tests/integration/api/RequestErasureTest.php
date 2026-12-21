@@ -154,7 +154,7 @@ class RequestErasureTest extends TestCase
         return $error;
     }
 
-    private function assertSmsFailure(string $reason, ?string $providerCode = null, string $locale = 'en'): void
+    private function assertSmsFailure(string $reason, array $expectedFields = [], string $locale = 'en'): void
     {
         $container = $this->app()->getContainer();
         $locales = $container->make(LocaleManager::class);
@@ -171,8 +171,12 @@ class RequestErasureTest extends TestCase
         $context = $warnings[0]['context'];
         $this->assertSame($matches[0], $context['reference']);
         $this->assertSame($reason, $context['reason']);
-        $this->assertSame($providerCode, $context['provider_code'] ?? null);
-        $this->assertStringNotContainsString('isv.', $error['detail']);
+        $this->assertSame($expectedFields, array_diff_key($context, ['reference' => true, 'reason' => true]));
+        $publicError = json_encode($error, JSON_THROW_ON_ERROR);
+        foreach ($expectedFields as $value) {
+            $this->assertStringNotContainsString(json_encode($value, JSON_THROW_ON_ERROR), $publicError);
+            $this->assertStringNotContainsString($value, $error['detail']);
+        }
         $diagnostics = json_encode([$error, $context], JSON_THROW_ON_ERROR);
         foreach ([self::PHONE, self::TEMPLATE, 'private erasure reason', 'private-sdk-message', 'too-obscure'] as $private) {
             $this->assertStringNotContainsString($private, $diagnostics);
@@ -299,9 +303,89 @@ class RequestErasureTest extends TestCase
         $session = SessionAccessToken::generate(2);
         $remember = RememberAccessToken::generate(2);
 
-        $this->assertSmsFailure($reason, $expectedCode, $locale);
+        $this->assertSmsFailure($reason, $expectedCode === null ? [] : ['provider_code' => $expectedCode], $locale);
         $this->assertNotNull(AccessToken::findValid($session->token));
         $this->assertNotNull(AccessToken::findValid($remember->token));
+    }
+
+    public static function failureKinds(): array
+    {
+        return [
+            'network' => ['transport_error', 'GuzzleHttp\Exception\ConnectException'],
+            'TLS' => ['transport_error', 'GuzzleHttp\Exception\RequestException'],
+            'runtime' => ['sdk_error', 'TypeError'],
+            'malformed response' => ['invalid_response', null],
+            'provider exception' => ['provider_error', 'Darabonba\OpenApi\Exceptions\ServerException'],
+        ];
+    }
+
+    /** @dataProvider failureKinds */
+    public function test_unknown_acceptance_includes_only_safe_failure_metadata(string $kind, ?string $type): void
+    {
+        if (!property_exists(SendFailedException::class, 'failureKind')) {
+            $this->markTestSkipped('Installed aliyun-sms predates failure classification.');
+        }
+
+        $this->bindPhone();
+        $this->sender()->expects($this->once())->method('send')->willThrowException(
+            new SendFailedException(failureKind: $kind, exceptionType: $type)
+        );
+        $this->assertSmsFailure('acceptance_unknown', array_filter(['failure_kind' => $kind, 'exception_type' => $type]));
+    }
+
+    public function test_invalid_failure_metadata_cannot_inject_log_content(): void
+    {
+        if (!property_exists(SendFailedException::class, 'failureKind')) {
+            $this->markTestSkipped('Installed aliyun-sms predates failure classification.');
+        }
+
+        $this->bindPhone();
+        $this->sender()->expects($this->once())->method('send')->willThrowException(
+            new SendFailedException(failureKind: 'private-sdk-message', exceptionType: "RuntimeException\nprivate-sdk-message")
+        );
+        $this->assertSmsFailure('acceptance_unknown');
+    }
+
+    public static function providerDetails(): array
+    {
+        return [
+            'rejected' => [false, '触发业务流控', 'request-403', [
+                'provider_request_id' => 'request-403', 'provider_message' => '触发业务流控',
+            ]],
+            'unknown acceptance' => [true, 'Service unavailable', 'B1A24122-57D5-4FA1-9EA7-65B14E0E2D51', [
+                'provider_request_id' => 'B1A24122-57D5-4FA1-9EA7-65B14E0E2D51', 'provider_message' => 'Service unavailable',
+            ]],
+            'request id only' => [true, null, 'request-500', ['provider_request_id' => 'request-500']],
+            'message only' => [false, 'Invalid signature', null, ['provider_message' => 'Invalid signature']],
+            'multiline message' => [false, "Denied\nprivate-sdk-message", 'request-400', ['provider_request_id' => 'request-400']],
+            'invalid request id' => [false, 'Denied', "request\rid", ['provider_message' => 'Denied']],
+            'echoed inputs' => [false, 'Invalid '.self::TEMPLATE, self::PHONE, []],
+            'sensitive text' => [false, 'AccessKeySecret=private-sdk-message', str_repeat('x', 129), []],
+            'phone number' => [false, 'Phone: '.str_repeat('1', 11), str_repeat('1', 11), []],
+            'credential error without a credential' => [false, 'The AccessKey ID does not exist.', null, [
+                'provider_message' => 'The AccessKey ID does not exist.',
+            ]],
+            'long message' => [false, str_repeat('长', 513), null, []],
+        ];
+    }
+
+    /** @dataProvider providerDetails */
+    public function test_provider_details_are_filtered_independently_and_never_returned(
+        bool $unknown,
+        ?string $message,
+        ?string $requestId,
+        array $expected
+    ): void {
+        if (!property_exists(SendFailedException::class, 'providerMessage')) {
+            $this->markTestSkipped('Installed aliyun-sms predates structured diagnostics.');
+        }
+
+        $this->bindPhone();
+        $code = $unknown ? 'InternalError' : 'isv.BUSINESS_LIMIT_CONTROL';
+        $this->sender()->expects($this->once())->method('send')
+            ->willThrowException(new SendFailedException($unknown, $code, $message, $requestId));
+
+        $this->assertSmsFailure($unknown ? 'acceptance_unknown' : 'provider_rejected', ['provider_code' => $code] + $expected);
     }
 
     /** @test */

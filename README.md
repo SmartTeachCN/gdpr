@@ -27,7 +27,15 @@ For an HTTP 422 error at `/data/attributes/sms`, search the forum's `storage/log
 - `provider_rejected`: check `provider_code` against the Aliyun SMS error codes.
 - `acceptance_unknown`: check the provider's send records before retrying. A notification may already have been accepted.
 
-The reference is generated locally, not an Aliyun RequestId. `provider_code` is recorded only when the sender supplies a safe code. Raw exceptions, phone numbers, message content and credentials are not part of this event. These failures leave the cooling period and sessions unchanged.
+The `SMS-…` reference is generated locally. The warning can also include these server-only fields:
+
+- `provider_code`: Aliyun `Code`.
+- `provider_request_id`: Aliyun `RequestId`. Use it to trace the request with Aliyun; it is not a delivery receipt or `BizId`.
+- `provider_message`: the filtered, single-line Aliyun `Message`, not the SMS body or the raw SDK exception.
+- `failure_kind`: `provider_error` (Aliyun error), `transport_error` (network or TLS), `sdk_error` (local SDK or runtime), or `invalid_response` (malformed response or missing code).
+- `exception_type`: the underlying exception class, when available, without the exception text or trace.
+
+These additional diagnostics require [aliyun-sms with structured diagnostics](https://github.com/SmartTeachCN/aliyun-sms/pull/1). Older senders still work. Missing or unsafe fields are omitted independently. `failure_kind` explains the source, not whether a send was accepted. For `acceptance_unknown` check delivery records even if `failure_kind` is `provider_error`. Keep logs restricted to operators and share only the local reference with users. These failures leave the cooling period and sessions unchanged.
 
 ### Casdoor phone lookup
 

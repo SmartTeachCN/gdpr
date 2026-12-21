@@ -98,21 +98,55 @@ final class RequestErasure
         } catch (InvalidArgumentException) {
             throw $this->smsError('invalid_argument');
         } catch (SendFailedException $e) {
-            throw $this->smsError($e->outcomeUnknown ? 'acceptance_unknown' : 'provider_rejected', $e->providerCode);
+            throw $this->smsError(
+                $e->outcomeUnknown ? 'acceptance_unknown' : 'provider_rejected',
+                $this->providerDiagnostics($e, $phone, $template)
+            );
         }
     }
 
-    private function smsError(string $reason, ?string $providerCode = null): ValidationException
+    /** @return array<string, string> */
+    private function providerDiagnostics(SendFailedException $failure, string $phone, string $template): array
+    {
+        // Older aliyun-sms releases only expose providerCode. Never log the exception itself.
+        $fields = [];
+        $kind = $failure->failureKind ?? null;
+        if (in_array($kind, ['provider_error', 'transport_error', 'sdk_error', 'invalid_response'], true)) {
+            $fields['failure_kind'] = $kind;
+        }
+        $type = $failure->exceptionType ?? null;
+        if ($type !== null && strlen($type) <= 192 && preg_match('/^[A-Za-z_]\w*(?:\\\\[A-Za-z_]\w*)*$/D', $type)
+            && !preg_match('/[0-9]{11}/', $type)) {
+            $fields['exception_type'] = $type;
+        }
+
+        $code = $failure->providerCode;
+        if ($code !== null && preg_match('/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/D', $code)
+            && !preg_match('/[0-9]{11}/', $code)) {
+            $fields['provider_code'] = $code;
+        }
+
+        $requestId = $failure->requestId ?? null;
+        if ($requestId !== null && preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $requestId)
+            && !preg_match('/[0-9]{11}/', $requestId)
+            && !str_contains($requestId, $phone) && !str_contains($requestId, $template)) {
+            $fields['provider_request_id'] = $requestId;
+        }
+
+        $message = $failure->providerMessage ?? null;
+        if ($message !== null && trim($message) !== '' && preg_match('/^[^\p{C}\p{Zl}\p{Zp}]{1,512}$/uD', $message)
+            && !str_contains($message, $phone) && !str_contains($message, $template)
+            && !preg_match('/[0-9]{11}|@|https?:|LTAI[A-Za-z0-9]{12}|accesskey\s*(?:id)?\s*[:=]|securitytoken|authorization|secret|password|templateparam/i', $message)) {
+            $fields['provider_message'] = $message;
+        }
+
+        return $fields;
+    }
+
+    private function smsError(string $reason, array $diagnostics = []): ValidationException
     {
         $reference = 'SMS-'.bin2hex(random_bytes(8));
-
-        // Never include SDK messages, request data or exception traces in diagnostics.
-        $context = ['reference' => $reference, 'reason' => $reason];
-        if ($providerCode !== null && preg_match('/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/D', $providerCode)
-            && !preg_match('/[0-9]{11}/', $providerCode)) {
-            $context['provider_code'] = $providerCode;
-        }
-        $this->log->warning('gdpr.erasure.sms_failed', $context);
+        $this->log->warning('gdpr.erasure.sms_failed', ['reference' => $reference, 'reason' => $reason] + $diagnostics);
 
         $key = match ($reason) {
             'provider_rejected' => 'sms_rejected',
