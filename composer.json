@@ -39,6 +39,7 @@
     "require": {
         "php": "8.*",
         "flarum/core": "^1.8.6",
+        "guzzlehttp/guzzle": "^7.4",
         "nelexa/zip": "^4.0.2"
     },
     "autoload": {

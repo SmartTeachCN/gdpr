@@ -61,8 +61,12 @@ flarum-gdpr:
                     export: Export data for {username}
 
     api:
-        phone_unavailable: We couldn't look up your linked phone number. Contact an administrator.
-        phone_missing: Link a valid mobile number to your account before requesting account closure.
+        passport_unlinked: Link your SmartTeachCN account via Passport before requesting account closure.
+        passport_ambiguous: More than one Passport identity is linked. Contact an administrator before requesting account closure.
+        phone_unavailable: We could not look up your SmartTeachCN account. Your request was not submitted. Try again later or contact an administrator.
+        phone_missing: Add a mobile number to your SmartTeachCN account before requesting account closure.
+        phone_unverified: Verify your mobile number in your SmartTeachCN account before requesting account closure.
+        phone_invalid: A valid mainland China mobile number is required. Check the country and number in your SmartTeachCN account.
         sms_unavailable: SMS notifications are unavailable. Your request was not submitted. Contact an administrator.
         sms_failed: We couldn't send the SMS notification. The cooling-off period hasn't started. Please try again later.
         already_requested: You already have a pending account closure request.

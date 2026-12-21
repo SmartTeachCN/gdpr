@@ -21,7 +21,7 @@ final class RequestErasure
         private ConnectionInterface $db,
         private SettingsRepositoryInterface $settings,
         private TranslatorInterface $translator,
-        private ?VerifiedPhoneResolver $phones = null,
+        private VerifiedPhoneResolver $phones,
         private ?SmsSenderInterface $sms = null
     ) {
     }
@@ -76,16 +76,14 @@ final class RequestErasure
 
     private function notify(User $user): void
     {
-        if (!$this->phones) {
-            throw $this->error('phone', 'phone_unavailable');
-        }
-        $phone = $this->phones->forUser($user);
-        if ($phone === null || trim($phone) === '') {
-            throw $this->error('phone', 'phone_missing');
-        }
         $template = trim((string) $this->settings->get('flarum-gdpr.erasure-sms-template'));
         if (!$this->sms || $template === '') {
             throw $this->error('sms', 'sms_unavailable');
+        }
+
+        $phone = $this->phones->forUser($user);
+        if ($phone === null || trim($phone) === '') {
+            throw $this->error('phone', 'phone_missing');
         }
 
         try {

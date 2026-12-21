@@ -266,7 +266,7 @@ class RequestErasureTest extends TestCase
     }
 
     /** @test */
-    public function missing_phone_resolver_prevents_submission()
+    public function local_password_does_not_replace_a_passport_binding()
     {
         $this->sender()->expects($this->never())->method('send');
         $this->submitExpectingRejection($this->submission());

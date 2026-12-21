@@ -13,10 +13,29 @@ Configure Composer repositories for this fork and the private `smartteachcn/aliy
 
 Before accepting requests:
 
-1. Bind `Flarum\Gdpr\Contracts\VerifiedPhoneResolver` in the site's service provider. `forUser(User $user): ?string` must return only the user's current verified mainland China mobile or `null`. Core's `login_providers` maps `(provider, identifier)` to a user, not a telephone number. Passport IDs, email, request parameters and SMS verification challenges are **not** phone bindings. Neither Core nor the SMS package supplies this adapter. If another table stores personal data, register its GDPR cleanup too.
+1. Configure the server-side Casdoor lookup below. Confirm that the deployed Passport identity and the Casdoor user ID match before enabling requests. An existing site binding of `Flarum\Gdpr\Contracts\VerifiedPhoneResolver` takes precedence over the default Casdoor resolver.
 2. Enable anonymization. In the GDPR settings enter the approved **notification** template ID (`flarum-gdpr.erasure-sms-template`); use a static template with no variables describing the seven-day deadline and login cancellation. Missing binding, missing configuration or a send error returns HTTP 422 without starting a timer. Acceptance means the provider accepted the send, not guaranteed delivery. Never automatically retry an unknown SMS outcome.
 3. Back up the database and assets. Pause old scheduler and queue workers; inspect outstanding erasure jobs before upgrading. Run `php flarum migrate` and `php flarum cache:clear`, then restart workers on the new code. Do not run old workers against the new state.
 4. Run `php flarum schedule:run` **every minute** from the forum root under the forum account, e.g. `* * * * * cd /path/to/forum && php flarum schedule:run`. Check `php flarum schedule:list`. `php flarum gdpr:process-erase-requests` also executes due erasures immediately; it is not a dry run. Keep web and CLI clocks synchronized (UTC), use transactional InnoDB tables and shared session/cache storage on multi-node sites.
+
+### Casdoor phone lookup
+
+Add this entry to the forum's server-only `config.php` return array. Supply the four environment variables to the PHP worker from your secret manager. Never add them to the GDPR admin settings or frontend. Use an HTTPS service base URL without `/api`, credentials, query or fragment. The organization is the Casdoor **owner**, not its display name.
+
+```php
+'gdpr_casdoor' => [
+    'endpoint' => getenv('CASDOOR_ENDPOINT'),
+    'organization' => getenv('CASDOOR_ORGANIZATION'),
+    'client_id' => getenv('CASDOOR_CLIENT_ID'),
+    'client_secret' => getenv('CASDOOR_CLIENT_SECRET'),
+],
+```
+
+The application needs permission to read the intended organization's users and their unmasked phone fields. The resolver makes one Basic-authenticated `GET /api/get-user?owner=…&userId=…` without following redirects. It does not write to Casdoor, store the number in Flarum, or return the profile to the browser. There is no database migration for this integration.
+
+**Deployment checks:** verify the deployed image tag/digest and a redacted response from an authorized test environment. The reference is [Casdoor v4.38.0 `/api/user`](https://github.com/casdoor/casdoor/blob/v4.38.0/controllers/account.go#L978-L1002), which returns `User.Id` in `id` for [FoF Passport 1.1.1](https://github.com/FriendsOfFlarum/passport/blob/1.1.1/src/ResourceOwner.php). Verify `fof-passport.app_user_url` and any custom resource-owner field mapping: `/api/userinfo` uses `sub` instead. Only one `passport` binding is accepted; `login_providers.identifier` must be the exact Casdoor user ID, not `owner/name`, a username, or the Flarum ID. Resolve multiple bindings manually.
+
+[GetUser](https://github.com/casdoor/casdoor/blob/v4.38.0/controllers/user.go#L169-L277) must return HTTP 200, `status: "ok"` and `data.id` / `data.owner` matching the request. Require a string `phone`, mainland `countryCode` (`CN`, `86` or `+86`) and a [boolean `phoneVerified` set to true](https://github.com/casdoor/casdoor/blob/v4.38.0/controllers/verification.go#L707-L729). A legacy number, login success or verified email is not proof of phone verification. Missing, unverified, masked or invalid numbers and lookup errors stop submission before SMS or logout. Do not enable this flow on deployments that omit the verification flag.
 
 ### Use
 

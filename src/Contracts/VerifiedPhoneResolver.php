@@ -4,9 +4,13 @@ namespace Flarum\Gdpr\Contracts;
 
 use Flarum\User\User;
 
-/** Implemented by the site's phone binding extension, not the SMS transport. */
+/** A server-side identity lookup, independent of SMS delivery. */
 interface VerifiedPhoneResolver
 {
-    /** Return the current verified number, or null if no such binding exists. */
+    /**
+     * Return the verified number, or null if the identity has no phone.
+     *
+     * @throws \Flarum\Foundation\ValidationException If the identity or phone cannot be verified.
+     */
     public function forUser(User $user): ?string;
 }
